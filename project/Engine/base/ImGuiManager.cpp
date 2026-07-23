@@ -2,7 +2,7 @@
 #include <algorithm>
 
 #ifdef USE_IMGUI
-#include "../../../imgui/imgui_internal.h"
+#include "imgui_internal.h"
 #include "LineCommon.h"
 #include "Object3dCommon.h"
 #include "ParticleManager.h"

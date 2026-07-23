@@ -1,16 +1,11 @@
 #include "Game.h"
 #include "ImGuiManager.h"
 #include "Input.h"
-#include "LineDrawer.h"
 #include "Object3dCommon.h"
 #include "ParticleManager.h"
-#include"LineCommon.h"
 #include "PostEffect.h"
-#include "SceneFactory.h"
-#include "SceneManager.h"
 #include "SkyBoxCommon.h"
-#include <DbgHelp.h>
-#include <strsafe.h>
+#include "SpriteCommon.h"
 
 /// <summary>
 /// 必要なリソースを準備し、オブジェクトを初期化します。
@@ -23,11 +18,6 @@ void Game::Initialize() {
 	Object3dCommon::GetInstance()->SetDefaultCamera(camera.get());
 
 	ParticleManager::GetInstance()->SetCamera(camera.get());
-	sceneFactory = std::make_unique<SceneFactory>();
-	sceneManager = std::make_unique<SceneManager>();
-	sceneManager->SetFallbackCamera(camera.get());
-	sceneManager->SetSceneFactory(sceneFactory.get());
-	sceneManager->ChengeScene("TITLE");
 	SkyBoxCommon::GetInstance()->SetDefaultCamera(camera.get());
 }
 
@@ -42,9 +32,7 @@ void Game::Update() {
 	if (FlameWork::IsEndRequest()) {
 		return;
 	}
-	if (ImGuiManager::GetInstance()->UpdateHotReload(
-		sceneManager ? sceneManager->GetCurrentSceneJsonPath() : std::string(),
-		[this]() { return sceneManager && sceneManager->ReloadCurrentSceneJson(); })) {
+	if (ImGuiManager::GetInstance()->UpdateHotReload({}, {})) {
 		endRequest = true;
 		return;
 	}
@@ -59,8 +47,6 @@ void Game::Update() {
 	}
 	PostEffect::GetInstance()->UpdateHotkeys();
 
-	sceneManager->Update();
-
 	if (Input::GetInstance()->TriggerKey(DIK_ESCAPE)) {
 		endRequest = true;
 	}
@@ -70,54 +56,18 @@ void Game::Update() {
 /// 現在の状態をもとに描画処理を行います。
 /// </summary>
 void Game::Draw() {
-#pragma region Setup
-
-	if (PostEffect::GetInstance()->IsActive()) {
-		PostEffect::GetInstance()->PreDrawScene();
-
-		SkyBoxCommon::GetInstance()->SetDraw();
-		sceneManager->DrawSkyBox();
-
-		Object3dCommon::GetInstance()->SetDraw();
-		sceneManager->Draw3D();
-		LineDrawer::GetInstance()->Draw(Object3dCommon::GetInstance()->GetDefaultCamera());
-
-		SpriteCommon::GetInstance()->SetDraw(BlendMode::kBlendModeNone);
-		sceneManager->Draw2D();
-
-		PostEffect::GetInstance()->PostDrawScene();
-
-		SkyBoxCommon::GetInstance()->GetDxCommon()->PreDraw();
-
-		PostEffect::GetInstance()->Draw();
-	} else {
-		SkyBoxCommon::GetInstance()->GetDxCommon()->PreDraw();
-
-		SkyBoxCommon::GetInstance()->SetDraw();
-		sceneManager->DrawSkyBox();
-
-		Object3dCommon::GetInstance()->SetDraw();
-		sceneManager->Draw3D();
-		LineDrawer::GetInstance()->Draw(Object3dCommon::GetInstance()->GetDefaultCamera());
-
-		SpriteCommon::GetInstance()->SetDraw(BlendMode::kBlendModeNone);
-		sceneManager->Draw2D();
-	}
+	SpriteCommon::GetInstance()->GetDxCommon()->PreDraw();
 	PostEffect::GetInstance()->DrawImGui();
 	ImGuiManager::GetInstance()->End();
 	ImGuiManager::GetInstance()->Draw();
 
 	SpriteCommon::GetInstance()->GetDxCommon()->PostDraw();
-
-#pragma endregion
 }
 
 /// <summary>
 /// 確保したリソースを解放し、終了処理を行います。
 /// </summary>
 void Game::Finalize() {
-	sceneManager.reset();
-	sceneFactory.reset();
 	camera.reset();
 	FlameWork::Finalize();
 }
