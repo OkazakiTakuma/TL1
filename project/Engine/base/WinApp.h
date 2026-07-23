@@ -1,6 +1,9 @@
 #pragma once
 #include <Windows.h>
 #include <cstdint>
+/// <summary>
+/// Win32ウィンドウの生成、メッセージ処理、表示モードとクライアントサイズを管理します。
+/// </summary>
 class WinApp {
 public:
 	/// <summary>
@@ -29,7 +32,6 @@ public:
 	/// <summary>
 	/// Windows メッセージを処理し、終了要求の有無を返します。
 	/// </summary>
-	/// <returns>処理結果を返します。</returns>
 	bool ProcessMessage();
 
 
@@ -37,6 +39,7 @@ public:
 	static const int32_t kClientHeight = 720;
 
 private:
+	static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 	HWND hwnd = nullptr;
 	WNDCLASS wc = {};
 	WINDOWPLACEMENT windowPlacement_ = {sizeof(WINDOWPLACEMENT)};
