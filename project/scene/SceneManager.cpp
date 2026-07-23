@@ -1,11 +1,11 @@
 #include "SceneManager.h"
 
-#include "Object3dCommon.h"
-#include "ParticleManager.h"
+#include "object/Object3dCommon.h"
+#include "particle/ParticleManager.h"
 #include "BaseScene.h"
 #include "Input.h"
 #include "SpriteCommon.h"
-#include "SkyBoxCommon.h"
+#include "sky/SkyBoxCommon.h"
 #include "GameTime.h"
 
 #include <assert.h>
@@ -13,6 +13,7 @@
 namespace {
 const char* kSceneNames[] = {
     "TITLE",
+	"PLAYER_SELECT",
     "GAMEPLAY"
 };
 
@@ -20,7 +21,6 @@ const char* kSceneNames[] = {
 /// SceneIndex を検索して取得します。
 /// </summary>
 /// <param name="sceneName">対象となるシーン名を指定します。</param>
-/// <returns>処理結果を返します。</returns>
 int FindSceneIndex(const std::string& sceneName) {
 	for (int index = 0; index < static_cast<int>(_countof(kSceneNames)); ++index) {
 		if (sceneName == kSceneNames[index]) {
@@ -98,9 +98,6 @@ void SceneManager::Draw3D() {
 	}
 }
 
-/// <summary>
-/// DrawEditorImGui の処理を行います。
-/// </summary>
 void SceneManager::DrawEditorImGui() {
 #ifdef USE_IMGUI
 	Input* input = Input::GetInstance();
@@ -132,7 +129,7 @@ void SceneManager::DrawEditorImGui() {
 		ImGui::BeginDisabled();
 	}
 	if (ImGui::Button("Change Scene")) {
-		ChengeScene(kSceneNames[selectedSceneIndex_]);
+		ChangeScene(kSceneNames[selectedSceneIndex_]);
 	}
 	if (!canChange) {
 		ImGui::EndDisabled();
@@ -199,10 +196,10 @@ void SceneManager::ApplyFallbackCamera() {
 }
 
 /// <summary>
-/// ChengeScene の処理を行います。
+/// 次のシーンへの切り替えを予約します。
 /// </summary>
 /// <param name="sceneName">対象となるシーン名を指定します。</param>
-void SceneManager::ChengeScene(const std::string& sceneName) {
+void SceneManager::ChangeScene(const std::string& sceneName) {
 	assert(sceneFactory_);
 	assert(nextScene_ == nullptr);
 
@@ -210,4 +207,7 @@ void SceneManager::ChengeScene(const std::string& sceneName) {
 	assert(nextScene_);
 	nextSceneName_ = sceneName;
 	nextScene_->SetSceneManager(this);
+	if (sceneName == "GAMEPLAY") {
+		nextScene_->SetPlayerTypeOverride(selectedPlayerTypeName_);
+	}
 }

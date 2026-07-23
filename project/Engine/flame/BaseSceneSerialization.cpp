@@ -1,5 +1,14 @@
 ﻿#include "BaseScene.h"
-#include "BaseSceneHelpers.h"
+#include "repositories/EnemyStatusRepository.h"
+#include "MathConstants.h"
+#include "model/ModelManager.h"
+#include "repositories/PlayerStatusRepository.h"
+#include "helpers/SceneJsonUtility.h"
+
+using SceneJsonUtility::JsonToVector3;
+using SceneJsonUtility::JsonToVector4;
+using SceneJsonUtility::Vector3ToJson;
+using SceneJsonUtility::Vector4ToJson;
 
 namespace {
 void SaveComponentGravity(nlohmann::json& componentJson, Component* component) {
@@ -130,7 +139,7 @@ void BaseScene::SaveEditorObjects() {
 			objectJson["object3d"]["pointLight"]["decay"] = object3dComponent->GetPointLightDecay();
 		}
 		if (ParticleEmitterComponent* emitter = object->GetComponent<ParticleEmitterComponent>()) {
-			const ParticleEmitParam param = emitter->GetPalam();
+			const ParticleEmitParam param = emitter->GetParam();
 			objectJson["particleEmitter"]["enabled"] = emitter->IsEnabled();
 			SaveComponentGravity(objectJson["particleEmitter"], emitter);
 			objectJson["particleEmitter"]["groupName"] = emitter->GetGroupName();
@@ -199,6 +208,9 @@ void BaseScene::SaveEditorObjects() {
 			continue;
 		}
 		if (object->GetComponent<ExperienceComponent>()) {
+			continue;
+		}
+		if (object->GetComponent<EnemyProjectileComponent>()) {
 			continue;
 		}
 		if (object->GetParentName().empty() || !FindObjectByName(object->GetParentName())) {
@@ -270,7 +282,9 @@ void BaseScene::LoadEditorObjects() {
 		std::string modelFilePath = objectJson.value("model", "");
 		if (typeName == "Player") {
 			const nlohmann::json playerJson = objectJson.value("player", nlohmann::json::object());
-			modelFilePath = playerJson.value("typeName", playerJson.value("model", modelFilePath));
+			modelFilePath = playerTypeOverride_.empty()
+			    ? playerJson.value("typeName", playerJson.value("model", modelFilePath))
+			    : playerTypeOverride_;
 		}
 		if (typeName == "Enemy") {
 			const nlohmann::json enemyJson = objectJson.value("enemy", nlohmann::json::object());
@@ -300,7 +314,9 @@ void BaseScene::LoadEditorObjects() {
 			const nlohmann::json playerJson = objectJson.value("player", nlohmann::json::object());
 			player->SetEnabled(playerJson.value("enabled", player->IsEnabled()));
 			LoadComponentGravity(playerJson, player);
-			const std::string playerTypeName = playerJson.value("typeName", player->GetPlayerTypeName());
+			const std::string playerTypeName = playerTypeOverride_.empty()
+			    ? playerJson.value("typeName", player->GetPlayerTypeName())
+			    : playerTypeOverride_;
 			player->SetPlayerTypeName(playerTypeName);
 			PlayerStats playerStats = LoadPlayerStats(playerTypeName);
 			player->ApplyStats(playerStats, ApplyPlayerStatusItems(playerStats));
@@ -314,9 +330,13 @@ void BaseScene::LoadEditorObjects() {
 			LoadComponentGravity(attackJson, attack);
 			const Vector3 spawnPoint = JsonToVector3(playerJson.value("spawnPoint", nlohmann::json::array()), transform.translate);
 			player->SetSpawnPoint(spawnPoint);
-			const std::string playerModelFilePath = playerJson.value("model", player->GetModelFilePath());
+			const std::string playerModelFilePath = playerTypeOverride_.empty()
+			    ? playerJson.value("model", player->GetModelFilePath())
+			    : playerStats.modelFilePath;
 			Model* playerModel = ModelManager::GetInstance()->FindModel(playerModelFilePath);
-			const bool isAnimationModel = playerJson.value("isAnimationModel", playerModel && playerModel->GetIsAnimation());
+			const bool isAnimationModel = playerTypeOverride_.empty()
+			    ? playerJson.value("isAnimationModel", playerModel && playerModel->GetIsAnimation())
+			    : playerStats.isAnimationModel;
 			player->SetModelFilePath(playerModelFilePath, isAnimationModel);
 			if (Object3dComponent* object3dComponent = object->GetComponent<Object3dComponent>()) {
 				if (playerModel) {
@@ -326,8 +346,8 @@ void BaseScene::LoadEditorObjects() {
 			}
 			player->ResetToSpawnPoint();
 			player->SetCurrentHealth(player->GetMaxHealth());
-			player->SetLevel(playerJson.value("level", player->GetStats().level));
-			player->SetExperience(playerJson.value("experience", player->GetStats().experience));
+			player->SetLevel(playerTypeOverride_.empty() ? playerJson.value("level", player->GetStats().level) : playerStats.level);
+			player->SetExperience(playerTypeOverride_.empty() ? playerJson.value("experience", player->GetStats().experience) : playerStats.experience);
 			CameraComponent* playerCamera = object->GetComponent<CameraComponent>();
 			if (!playerCamera) {
 				playerCamera = object->AddComponent<CameraComponent>();
@@ -335,7 +355,7 @@ void BaseScene::LoadEditorObjects() {
 			playerCamera->SetLocalOffset({0.0f, 15.0f, 0.0f});
 			playerCamera->SetFollowOffset({0.0f, 15.0f, 0.0f});
 			playerCamera->SetOverrideRotationEnabled(true);
-			playerCamera->SetOverrideRotation({kPi * 0.5f, 0.0f, 0.0f});
+			playerCamera->SetOverrideRotation({MathConstants::kPi * 0.5f, 0.0f, 0.0f});
 			playerCamera->SetFovY(0.75f);
 			playerCamera->SetFarClip(1000.0f);
 			activeCameraObjectName_ = object->GetName();
@@ -460,7 +480,7 @@ void BaseScene::LoadEditorObjects() {
 			emitter->SetMeshType(meshType);
 
 			const nlohmann::json paramJson = emitterJson.value("param", nlohmann::json::object());
-			ParticleEmitParam param = emitter->GetPalam();
+			ParticleEmitParam param = emitter->GetParam();
 			param.count = paramJson.value("count", param.count);
 			param.lifeTime = paramJson.value("lifeTime", param.lifeTime);
 			param.scale = JsonToVector3(paramJson.value("scale", nlohmann::json::array()), param.scale);

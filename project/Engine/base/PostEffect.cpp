@@ -1,9 +1,11 @@
 #include "PostEffect.h"
+#include "PipelineStateUtility.h"
 #include "Input.h"
 #include "SrvManager.h"
 #include "WinApp.h"
 #include "imGuiManager.h"
 #include "GameTime.h"
+#include "object/Object3dCommon.h"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -12,7 +14,6 @@
 /// <summary>
 /// 共有インスタンスを取得します。
 /// </summary>
-/// <returns>処理結果を返します。</returns>
 PostEffect* PostEffect::GetInstance() {
 	static PostEffect instance;
 	return &instance;
@@ -250,14 +251,7 @@ void PostEffect::CreateRootSignature() {
 	descriptionSignature.NumStaticSamplers = 1;
 	descriptionSignature.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
-	Microsoft::WRL::ComPtr<ID3DBlob> signatureBlob = nullptr;
-	Microsoft::WRL::ComPtr<ID3DBlob> errorBlob = nullptr;
-
-	HRESULT hr = D3D12SerializeRootSignature(&descriptionSignature, D3D_ROOT_SIGNATURE_VERSION_1, &signatureBlob, &errorBlob);
-	assert(SUCCEEDED(hr));
-
-	hr = dxCommon_->GetDevice()->CreateRootSignature(0, signatureBlob->GetBufferPointer(), signatureBlob->GetBufferSize(), IID_PPV_ARGS(&rootSignature_));
-	assert(SUCCEEDED(hr));
+	rootSignature_ = PipelineStateUtility::CreateRootSignature(dxCommon_->GetDevice().Get(), descriptionSignature);
 }
 
 /// <summary>
@@ -272,16 +266,10 @@ void PostEffect::CreatePipelineState() {
 	inputLayoutDesc.pInputElementDescs = nullptr;
 	inputLayoutDesc.NumElements = 0;
 
-	D3D12_BLEND_DESC blendDesc{};
-	blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-
-	D3D12_RASTERIZER_DESC rasterizerDesc{};
-	rasterizerDesc.CullMode = D3D12_CULL_MODE_NONE;
-	rasterizerDesc.FillMode = D3D12_FILL_MODE_SOLID;
-
-	D3D12_DEPTH_STENCIL_DESC depthStencilDesc{};
-	depthStencilDesc.DepthEnable = false;
-	depthStencilDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+	const D3D12_BLEND_DESC blendDesc = PipelineStateUtility::MakeBlendDesc();
+	const D3D12_RASTERIZER_DESC rasterizerDesc = PipelineStateUtility::MakeRasterizerDesc(D3D12_CULL_MODE_NONE);
+	const D3D12_DEPTH_STENCIL_DESC depthStencilDesc =
+	    PipelineStateUtility::MakeDepthStencilDesc(FALSE, D3D12_DEPTH_WRITE_MASK_ZERO, D3D12_COMPARISON_FUNC_NEVER);
 
 	D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc{};
 	psoDesc.pRootSignature = rootSignature_.Get();
@@ -378,8 +366,11 @@ void PostEffect::ApplySettingsToBuffer() {
 	colorData_->time = time_;
 	colorData_->texelSize[0] = 1.0f / static_cast<float>(renderWidth_);
 	colorData_->texelSize[1] = 1.0f / static_cast<float>(renderHeight_);
-	colorData_->paddingTexel[0] = 0.0f;
-	colorData_->paddingTexel[1] = 0.0f;
+	const Camera* camera = Object3dCommon::GetInstance()->GetDefaultCamera();
+	const float nearClip = camera ? camera->GetNearClip() : 0.1f;
+	const float farClip = camera ? camera->GetFarClip() : 1000.0f;
+	colorData_->cameraNearFar[0] = (std::max)(nearClip, 0.0001f);
+	colorData_->cameraNearFar[1] = (std::max)(farClip, colorData_->cameraNearFar[0] + 0.0001f);
 	colorData_->outlineColor[0] = outlineColor_[0];
 	colorData_->outlineColor[1] = outlineColor_[1];
 	colorData_->outlineColor[2] = outlineColor_[2];
@@ -388,6 +379,10 @@ void PostEffect::ApplySettingsToBuffer() {
 	colorData_->dissolveEdgeColor[1] = dissolveEdgeColor_[1];
 	colorData_->dissolveEdgeColor[2] = dissolveEdgeColor_[2];
 	colorData_->dissolveEdgeColor[3] = dissolveEdgeColor_[3];
+	colorData_->damageVignetteIntensity = damageVignetteCurrentIntensity_;
+	colorData_->damageVignetteRadius = damageVignetteRadius_;
+	colorData_->damageVignetteSoftness = damageVignetteSoftness_;
+	colorData_->paddingDamageVignette = 0.0f;
 }
 
 void PostEffect::ResizeIfNeeded() {
@@ -425,17 +420,18 @@ void PostEffect::ResizeResources(int32_t width, int32_t height) {
 	ApplySettingsToBuffer();
 }
 
-/// <summary>
-/// UpdateHotkeys の処理を行います。
-/// </summary>
 void PostEffect::UpdateHotkeys() {
+	if (damageVignetteTimer_ > 0.0f) {
+		damageVignetteTimer_ = (std::max)(0.0f, damageVignetteTimer_ - GameTime::GetDeltaTime());
+		const float normalizedTime = damageVignetteDuration_ > 0.0f
+			? damageVignetteTimer_ / damageVignetteDuration_
+			: 0.0f;
+		damageVignetteCurrentIntensity_ = damageVignetteMaxIntensity_ * normalizedTime * normalizedTime;
+	} else {
+		damageVignetteCurrentIntensity_ = 0.0f;
+	}
+
 	Input* input = Input::GetInstance();
-	/// <summary>
-	/// [input] の処理を行います。
-	/// </summary>
-	/// <param name="key">key に使用する値を指定します。</param>
-	/// <param name="numpadKey">numpadKey に使用する値を指定します。</param>
-	/// <returns>処理結果を返します。</returns>
 	const auto triggered = [input](BYTE key, BYTE numpadKey) {
 		return input->TriggerKey(key) || input->TriggerKey(numpadKey);
 	};
@@ -470,9 +466,12 @@ void PostEffect::UpdateHotkeys() {
 
 	ApplySettingsToBuffer();
 }
-/// <summary>
-/// PreDrawScene の処理を行います。
-/// </summary>
+
+void PostEffect::TriggerDamageVignette() {
+	damageVignetteTimer_ = damageVignetteDuration_;
+	damageVignetteCurrentIntensity_ = damageVignetteMaxIntensity_;
+	ApplySettingsToBuffer();
+}
 void PostEffect::PreDrawScene() {
 	ResizeIfNeeded();
 	auto commandList = dxCommon_->GetCommandList();
@@ -525,9 +524,6 @@ void PostEffect::PreDrawScene() {
 	commandList->RSSetScissorRects(1, &scissorRect);
 }
 
-/// <summary>
-/// PostDrawScene の処理を行います。
-/// </summary>
 void PostEffect::PostDrawScene() {
 	auto commandList = dxCommon_->GetCommandList();
 
@@ -580,12 +576,12 @@ void PostEffect::DrawImGui() {
 #ifndef IMGUI_HAS_DOCK
 	const ImVec2 displaySize = ImGui::GetIO().DisplaySize;
 	const float width = displaySize.x > 0.0f ? displaySize.x : 1280.0f;
-	const float panelWidth = width < 900.0f ? 220.0f : 260.0f;
+	const float panelWidth = width < 900.0f ? 280.0f : 320.0f;
 	const float leftWidth = width * 0.18f;
 	const float x = (width - panelWidth) * 0.5f;
 
 	ImGui::SetNextWindowPos(ImVec2(x > leftWidth ? x : leftWidth, 0.0f), ImGuiCond_Always);
-	ImGui::SetNextWindowSize(ImVec2(panelWidth, 130.0f), ImGuiCond_Always);
+	ImGui::SetNextWindowSize(ImVec2(panelWidth, 420.0f), ImGuiCond_Always);
 	ImGui::Begin(
 	    "PostEffect Settings",
 	    nullptr,
@@ -595,9 +591,58 @@ void PostEffect::DrawImGui() {
 	ImGui::Begin("PostEffect Settings");
 #endif
 
-	ImGui::Checkbox("Enable PostEffect", &isActive_);
+	const ImVec4 enabledColor{0.2f, 1.0f, 0.35f, 1.0f};
+	const ImVec4 disabledColor{1.0f, 0.25f, 0.2f, 1.0f};
+	const auto drawEffectToggle = [&enabledColor, &disabledColor](const char* label, bool* enabled) {
+		const bool changed = ImGui::Checkbox(label, enabled);
+		ImGui::SameLine();
+		ImGui::TextColored(*enabled ? enabledColor : disabledColor, *enabled ? "[ON]" : "[OFF]");
+		return changed;
+	};
 
-	ImGui::Checkbox("Apply Grayscale", &enableGrayscale_);
+	const int enabledEffectCount =
+		static_cast<int>(enableGrayscale_) + static_cast<int>(enableSmoothing_) +
+		static_cast<int>(enableGaussianFilter_) + static_cast<int>(enableRadialBlur_) +
+		static_cast<int>(enableRandom_) + static_cast<int>(enableOutline_) +
+		static_cast<int>(enableDissolve_) + static_cast<int>(enableVignetting_);
+
+	drawEffectToggle("Enable PostEffect", &isActive_);
+	ImGui::TextColored(
+		isActive_ ? enabledColor : disabledColor,
+		isActive_ ? "APPLYING: %d effect(s)" : "MASTER OFF: effects are not applied",
+		enabledEffectCount
+	);
+	ImGui::TextDisabled("Hotkeys: 1 Master / 2-9 Effects");
+	ImGui::Separator();
+
+	if (ImGui::CollapsingHeader("Outline Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
+		if (drawEffectToggle("Apply Outline", &enableOutline_)) {
+			colorData_->enableOutline = enableOutline_ ? 1 : 0;
+		}
+		if (!enableOutline_) {
+			ImGui::BeginDisabled();
+		}
+		ImGui::TextDisabled("Depth-based outline (lower threshold = more edges)");
+		ImGui::ColorEdit4("Outline Color", outlineColor_);
+		ImGui::SliderFloat("Outline Strength", &outlineStrength_, 0.0f, 2.0f);
+		ImGui::SliderFloat("Outline Threshold", &outlineThreshold_, 0.001f, 0.5f, "%.3f");
+		ImGui::SliderFloat("Outline Thickness", &outlineThickness_, 1.0f, 8.0f, "%.1f px");
+		if (ImGui::Button("Reset Outline Settings")) {
+			outlineColor_[0] = 0.0f;
+			outlineColor_[1] = 0.0f;
+			outlineColor_[2] = 0.0f;
+			outlineColor_[3] = 1.0f;
+			outlineStrength_ = 1.0f;
+			outlineThreshold_ = 0.05f;
+			outlineThickness_ = 2.0f;
+		}
+		if (!enableOutline_) {
+			ImGui::EndDisabled();
+		}
+	}
+	ImGui::Separator();
+
+	drawEffectToggle("Apply Grayscale", &enableGrayscale_);
 
 	if (ImGui::ColorEdit4("Tint Color", tintColor_)) {
 		colorData_->r = tintColor_[0];
@@ -607,15 +652,15 @@ void PostEffect::DrawImGui() {
 	}
 
 	ImGui::Separator();
-	if (ImGui::Checkbox("Apply Smoothing", &enableSmoothing_)) {
+	if (drawEffectToggle("Apply Smoothing", &enableSmoothing_)) {
 		colorData_->enableSmoothing = enableSmoothing_ ? 1 : 0;
 	}
 
-	if (ImGui::Checkbox("Apply Gaussian Filter", &enableGaussianFilter_)) {
+	if (drawEffectToggle("Apply Gaussian Filter", &enableGaussianFilter_)) {
 		colorData_->enableGaussianFilter = enableGaussianFilter_ ? 1 : 0;
 	}
 
-	if (ImGui::Checkbox("Apply Radial Blur", &enableRadialBlur_)) {
+	if (drawEffectToggle("Apply Radial Blur", &enableRadialBlur_)) {
 		colorData_->enableRadialBlur = enableRadialBlur_ ? 1 : 0;
 	}
 	if (!enableRadialBlur_) {
@@ -631,7 +676,7 @@ void PostEffect::DrawImGui() {
 		ImGui::EndDisabled();
 	}
 
-	if (ImGui::Checkbox("Apply Random", &enableRandom_)) {
+	if (drawEffectToggle("Apply Random", &enableRandom_)) {
 		colorData_->enableRandom = enableRandom_ ? 1 : 0;
 	}
 	if (!enableRandom_) {
@@ -645,22 +690,7 @@ void PostEffect::DrawImGui() {
 	}
 
 	ImGui::Separator();
-	if (ImGui::Checkbox("Apply Outline", &enableOutline_)) {
-		colorData_->enableOutline = enableOutline_ ? 1 : 0;
-	}
-	if (!enableOutline_) {
-		ImGui::BeginDisabled();
-	}
-	ImGui::ColorEdit4("Outline Color", outlineColor_);
-	ImGui::SliderFloat("Outline Strength", &outlineStrength_, 0.0f, 2.0f);
-	ImGui::SliderFloat("Outline Threshold", &outlineThreshold_, 0.01f, 0.5f);
-	ImGui::SliderFloat("Outline Thickness", &outlineThickness_, 0.5f, 4.0f);
-	if (!enableOutline_) {
-		ImGui::EndDisabled();
-	}
-
-	ImGui::Separator();
-	if (ImGui::Checkbox("Apply Dissolve", &enableDissolve_)) {
+	if (drawEffectToggle("Apply Dissolve", &enableDissolve_)) {
 		colorData_->enableDissolve = enableDissolve_ ? 1 : 0;
 	}
 	if (!enableDissolve_) {
@@ -674,7 +704,7 @@ void PostEffect::DrawImGui() {
 	}
 
 	ImGui::Separator();
-	if (ImGui::Checkbox("Apply Vignetting", &enableVignetting_)) {
+	if (drawEffectToggle("Apply Vignetting", &enableVignetting_)) {
 		colorData_->enableVignetting = enableVignetting_ ? 1 : 0;
 	}
 	if (!enableVignetting_) {
@@ -691,6 +721,16 @@ void PostEffect::DrawImGui() {
 	}
 	if (!enableVignetting_) {
 		ImGui::EndDisabled();
+	}
+
+	ImGui::Separator();
+	ImGui::Text("Damage Vignette");
+	ImGui::SliderFloat("Damage Intensity", &damageVignetteMaxIntensity_, 0.0f, 1.0f);
+	ImGui::SliderFloat("Damage Duration", &damageVignetteDuration_, 0.05f, 2.0f);
+	ImGui::SliderFloat("Damage Radius", &damageVignetteRadius_, 0.0f, 0.5f);
+	ImGui::SliderFloat("Damage Softness", &damageVignetteSoftness_, 0.01f, 0.5f);
+	if (ImGui::Button("Test Damage Vignette")) {
+		TriggerDamageVignette();
 	}
 
 	ApplySettingsToBuffer();

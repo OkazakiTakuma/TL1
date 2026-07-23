@@ -7,16 +7,17 @@
 #include <wrl/client.h>
 #include <excpt.h>
 #include <memory>
-#include <ParticleManager.h>
+#include <particle/ParticleManager.h>
 #include <SpriteCommon.h>
 #include <TextureManager.h>
-#include <Camera.h>
-#include <ModelManager.h>
-#include <Object3dCommon.h>
-#include <D3DResouceLeakCheker.h>
+#include <camera/Camera.h>
+#include <model/ModelManager.h>
+#include <object/Object3dCommon.h>
+#include <D3DResourceLeakChecker.h>
 #include"LineCommon.h"
 #include"LineDrawer.h"
-#include"InstancingModelCommon.h"
+#include "particle/TrailRenderer.h"
+#include "instancing/InstancingModelCommon.h"
 #include <DirectXCommon.h>
 #include <ImGuiManager.h>
 #include <Input.h>
@@ -27,11 +28,6 @@
 using namespace Logger;
 using namespace StringUtility;
 using namespace Microsoft::WRL;
-/// <summary>
-/// ExportDump の処理を行います。
-/// </summary>
-/// <param name="exception">exception に使用する値を指定します。</param>
-/// <returns>処理結果を返します。</returns>
 static LONG WINAPI ExportDump(EXCEPTION_POINTERS* exception) {
 	SYSTEMTIME time;
 	GetLocalTime(&time);
@@ -62,7 +58,7 @@ void FlameWork::Initialize() {
 	winApp->Initialize();
 
 
-#if _DEBUG
+#if defined(_DEBUG)
 	Microsoft::WRL::ComPtr<ID3D12Debug1> debugController1 = nullptr;
 	if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debugController1)))) {
 		debugController1->EnableDebugLayer();
@@ -73,10 +69,10 @@ void FlameWork::Initialize() {
 #endif
 	}
 
-#endif // _DEBUG
+#endif
 
 	OutputDebugStringA("Hello, World!\n");
-	Checker = std::make_unique<D3DResourceLeakCheker>();
+	resourceLeakChecker_ = std::make_unique<D3DResourceLeakChecker>();
 
 	Input::GetInstance()->Initialize(winApp.get());
 	dxCommon = std::make_unique<DirectXCommon>();
@@ -90,8 +86,9 @@ void FlameWork::Initialize() {
 	SkyBoxCommon::GetInstance()->Initialize(dxCommon.get());
 	LineCommon::GetInstance()->Initialize(dxCommon.get());
 	LineDrawer::GetInstance()->Initialize();
+	TrailRenderer::GetInstance()->Initialize(dxCommon.get());
 	Object3dCommon::GetInstance()->Initialize(dxCommon.get());
-	ModelManager::GetInstance()->Inithialize(dxCommon.get());
+	ModelManager::GetInstance()->Initialize(dxCommon.get());
 	ParticleManager::GetInstance()->Initialize(dxCommon.get());
 	InstancingModelCommon::GetInstance()->Initialize(dxCommon.get());
 	GameTime::Initialize();
@@ -105,9 +102,13 @@ void FlameWork::Update() {
 	GameTime::Update();
 	if (winApp->ProcessMessage()) {
 		endRequest = true;
+		return;
 	}
 	if (dxCommon) {
+		Object3dCommon::GetInstance()->EnsureInitialized(dxCommon.get());
+		ModelManager::GetInstance()->EnsureInitialized(dxCommon.get());
 		dxCommon->ResizeIfNeeded();
+		dxCommon->BeginFrame();
 	}
 }
 
@@ -156,6 +157,7 @@ void FlameWork::Finalize() {
 	ModelManager::GetInstance()->Finalize();
 	InstancingModelCommon::GetInstance()->Finalize();
 	Object3dCommon::GetInstance()->Finalize();
+	TrailRenderer::GetInstance()->Finalize();
 	LineDrawer::GetInstance()->Finalize();
 	LineCommon::GetInstance()->Finalize();
 	SkyBoxCommon::GetInstance()->Finalize();
@@ -174,12 +176,9 @@ void FlameWork::Finalize() {
 		winApp->Finalize();
 		winApp.reset();
 	}
-	Checker.reset();
+	resourceLeakChecker_.reset();
 }
 
-/// <summary>
-/// Run の処理を行います。
-/// </summary>
 void FlameWork::Run() {
 	Initialize();
 	while (true) {

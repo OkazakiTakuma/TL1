@@ -1,18 +1,21 @@
 #pragma once
 #include "../base/GameTime.h"
-#include "Camera.h"
+#include "camera/Camera.h"
 #include "Component.h"
+#include "MathConstants.h"
 #include "GameObject.h"
 #include "LineDrawer.h"
 #include "Matrix.h"
-#include "Object3dCommon.h"
+#include "object/Object3dCommon.h"
 #include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
 
+/// <summary>カメラ表示範囲の外側に敵の出現候補点を作り、時間帯別の生成要求を発行します。</summary>
 class EnemySpawnPointComponent : public Component {
 public:
+	/// <summary>一定時間帯に適用する敵タイプ、生成間隔、生成数の設定です。</summary>
 	struct SpawnSchedule {
 		float startTimeSeconds = 0.0f;
 		float endTimeSeconds = 60.0f;
@@ -21,12 +24,14 @@ public:
 		int spawnAmount = 1;
 		int frameCounter = 0;
 	};
+	/// <summary>シーン側へ渡す、生成位置が確定した敵生成要求です。</summary>
 	struct ScheduledSpawnRequest {
 		std::string enemyTypeName;
 		Vector3 position{};
 	};
 
 	void Update() override {
+		// カメラの変化へ追従して候補点を更新し、生成が有効な間だけ経過時間を進める。
 		RecalculateSpawnPoints();
 		if (spawnEnabled_) {
 			elapsedTimeSeconds_ += GameTime::GetDeltaTime();
@@ -117,6 +122,7 @@ public:
 	}
 
 	std::vector<ScheduledSpawnRequest> ConsumeScheduledSpawnRequests() {
+		// 有効時間帯に達し、指定間隔を満たしたスケジュールだけ要求へ変換する。
 		std::vector<ScheduledSpawnRequest> requests;
 		if (!spawnEnabled_ || spawnPoints_.empty()) {
 			return requests;
@@ -178,7 +184,7 @@ private:
 		const Vector3 nearPoint = TransformCoord({ndc.x, ndc.y, 0.0f}, inverseViewProjection);
 		const Vector3 farPoint = TransformCoord({ndc.x, ndc.y, 1.0f}, inverseViewProjection);
 		const Vector3 direction = Normalize(farPoint - nearPoint);
-		if (std::fabs(direction.y) <= 0.00001f) {
+		if (std::fabs(direction.y) <= MathConstants::kNormalizationEpsilon) {
 			return false;
 		}
 
@@ -191,6 +197,7 @@ private:
 		return true;
 	}
 
+	/// <summary>カメラの地面投影範囲を基に、画面外の生成候補点を再計算します。</summary>
 	void RecalculateSpawnPoints() {
 		spawnPoints_.clear();
 		groundViewCorners_.clear();
@@ -218,9 +225,8 @@ private:
 			}
 		}
 
-		constexpr float kPi = 3.14159265358979323846f;
 		for (int index = 0; index < spawnCount_; ++index) {
-			const float angle = (static_cast<float>(index) / static_cast<float>(spawnCount_)) * kPi * 2.0f;
+			const float angle = (static_cast<float>(index) / static_cast<float>(spawnCount_)) * MathConstants::kPi * 2.0f;
 			const Vector3 direction{std::cos(angle), 0.0f, std::sin(angle)};
 			float visibleRadiusInDirection = minimumRadius_;
 			for (const Vector3& corner : groundViewCorners_) {
@@ -236,17 +242,22 @@ private:
 		}
 	}
 
+	/// <summary>生成位置の基準となる対象への非所有参照です。</summary>
 	GameObject* target_ = nullptr;
 	Camera* camera_ = nullptr;
 	std::string enemyTypeName_ = "Default";
 	std::string targetName_;
 	std::string cameraName_;
+	/// <summary>画面外周に配置した敵生成候補位置です。</summary>
 	std::vector<Vector3> spawnPoints_;
+	/// <summary>カメラ視錐台を地面へ投影した四隅です。</summary>
 	std::vector<Vector3> groundViewCorners_;
+	/// <summary>候補点を均等に使用するための次回位置です。</summary>
 	size_t nextSpawnIndex_ = 0;
 	int spawnCount_ = 8;
 	float spawnTimerSeconds_ = 0.0f;
 	float elapsedTimeSeconds_ = 0.0f;
+	/// <summary>ゲーム時間帯ごとの敵生成設定です。</summary>
 	std::vector<SpawnSchedule> spawnSchedules_;
 	float outerMargin_ = 5.0f;
 	float minimumRadius_ = 8.0f;

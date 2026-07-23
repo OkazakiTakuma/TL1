@@ -7,6 +7,10 @@
 class BaseScene;
 class Camera;
 
+/// <summary>
+/// 現在のシーンと遷移先シーンを所有し、ライフサイクルと描画呼び出しを管理します。
+/// シーン生成そのものはAbstractSceneFactoryへ委譲します。
+/// </summary>
 class SceneManager {
 public:
 	SceneManager() = default;
@@ -19,10 +23,12 @@ public:
 	SceneManager& operator=(const SceneManager&) = delete;
 
 	/// <summary>
-	/// ChengeScene の処理を行います。
+	/// 次のシーンへの切り替えを予約します。
 	/// </summary>
 	/// <param name="sceneName">対象となるシーン名を指定します。</param>
-	void ChengeScene(const std::string& sceneName);
+	void ChangeScene(const std::string& sceneName);
+	void SetSelectedPlayerTypeName(const std::string& playerTypeName) { selectedPlayerTypeName_ = playerTypeName; }
+	const std::string& GetSelectedPlayerTypeName() const { return selectedPlayerTypeName_; }
 
 	/// <summary>
 	/// 毎フレームの状態更新を行います。
@@ -40,9 +46,6 @@ public:
 	/// 3D 要素の描画処理を行います。
 	/// </summary>
 	void Draw3D();
-	/// <summary>
-	/// DrawEditorImGui の処理を行います。
-	/// </summary>
 	void DrawEditorImGui();
 
 	void SetSceneFactory(AbstractSceneFactory* factory) { sceneFactory_ = factory; }
@@ -68,4 +71,5 @@ private:
 	int selectedSceneIndex_ = 0;
 	bool isScenePlaying_ = true;
 	bool isFrameStepRequested_ = false;
+	std::string selectedPlayerTypeName_ = "Default";
 };

@@ -2,13 +2,14 @@
 #include "ImGuiManager.h"
 #include "Input.h"
 #include "LineDrawer.h"
-#include "Object3dCommon.h"
-#include "ParticleManager.h"
+#include "particle/TrailRenderer.h"
+#include "object/Object3dCommon.h"
+#include "particle/ParticleManager.h"
 #include"LineCommon.h"
 #include "PostEffect.h"
 #include "SceneFactory.h"
 #include "SceneManager.h"
-#include "SkyBoxCommon.h"
+#include "sky/SkyBoxCommon.h"
 #include <DbgHelp.h>
 #include <strsafe.h>
 
@@ -27,7 +28,7 @@ void Game::Initialize() {
 	sceneManager = std::make_unique<SceneManager>();
 	sceneManager->SetFallbackCamera(camera.get());
 	sceneManager->SetSceneFactory(sceneFactory.get());
-	sceneManager->ChengeScene("TITLE");
+	sceneManager->ChangeScene("TITLE");
 	SkyBoxCommon::GetInstance()->SetDefaultCamera(camera.get());
 }
 
@@ -36,7 +37,6 @@ void Game::Initialize() {
 /// </summary>
 void Game::Update() {
 	ImGuiManager::GetInstance()->Begin();
-	// ============================
 
 	FlameWork::Update();
 	if (FlameWork::IsEndRequest()) {
@@ -53,8 +53,21 @@ void Game::Update() {
 	if (Input::GetInstance()->TriggerKey(DIK_F11)) {
 		ToggleFullscreen();
 	}
+	if (Input::GetInstance()->TriggerKey(DIK_F10)) {
+		SpriteCommon::GetInstance()->GetDxCommon()->RequestScreenshot();
+	}
+	if (Input::GetInstance()->TriggerKey(DIK_F9)) {
+		SpriteCommon::GetInstance()->GetDxCommon()->ToggleScreenRecording();
+	}
 	if (camera) {
-		camera->SetAspectRatio(GetRenderAspectRatio());
+		float aspectRatio = GetRenderAspectRatio();
+#ifdef USE_IMGUI
+		const float gameViewAspectRatio = ImGuiManager::GetInstance()->GetGameViewAspectRatio();
+		if (gameViewAspectRatio > 0.0f) {
+			aspectRatio = gameViewAspectRatio;
+		}
+#endif
+		camera->SetAspectRatio(aspectRatio);
 		camera->Update();
 	}
 	PostEffect::GetInstance()->UpdateHotkeys();
@@ -80,6 +93,7 @@ void Game::Draw() {
 
 		Object3dCommon::GetInstance()->SetDraw();
 		sceneManager->Draw3D();
+		TrailRenderer::GetInstance()->Draw(Object3dCommon::GetInstance()->GetDefaultCamera());
 		LineDrawer::GetInstance()->Draw(Object3dCommon::GetInstance()->GetDefaultCamera());
 
 		SpriteCommon::GetInstance()->SetDraw(BlendMode::kBlendModeNone);
@@ -88,21 +102,25 @@ void Game::Draw() {
 		PostEffect::GetInstance()->PostDrawScene();
 
 		SkyBoxCommon::GetInstance()->GetDxCommon()->PreDraw();
+		ImGuiManager::GetInstance()->ApplyGameViewRenderArea();
 
 		PostEffect::GetInstance()->Draw();
 	} else {
 		SkyBoxCommon::GetInstance()->GetDxCommon()->PreDraw();
+		ImGuiManager::GetInstance()->ApplyGameViewRenderArea();
 
 		SkyBoxCommon::GetInstance()->SetDraw();
 		sceneManager->DrawSkyBox();
 
 		Object3dCommon::GetInstance()->SetDraw();
 		sceneManager->Draw3D();
+		TrailRenderer::GetInstance()->Draw(Object3dCommon::GetInstance()->GetDefaultCamera());
 		LineDrawer::GetInstance()->Draw(Object3dCommon::GetInstance()->GetDefaultCamera());
 
 		SpriteCommon::GetInstance()->SetDraw(BlendMode::kBlendModeNone);
 		sceneManager->Draw2D();
 	}
+	ImGuiManager::GetInstance()->RestoreFullRenderArea();
 	PostEffect::GetInstance()->DrawImGui();
 	ImGuiManager::GetInstance()->End();
 	ImGuiManager::GetInstance()->Draw();

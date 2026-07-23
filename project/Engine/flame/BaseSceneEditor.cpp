@@ -1,12 +1,49 @@
 #include "BaseScene.h"
-#include "BaseSceneHelpers.h"
+#include "helpers/BaseSceneEditorGeometry.h"
+#include "helpers/BaseSceneResourceCatalog.h"
+#include "repositories/EnemyStatusRepository.h"
+#include "repositories/ParticlePresetRepository.h"
+#include "repositories/PlayerStatusRepository.h"
 
 #ifdef USE_IMGUI
+#include "../../../imgui/ImGuizmo.h"
 #include <cctype>
 #include <limits>
 
 namespace {
 constexpr float kProjectThumbnailSize = 64.0f;
+
+bool InputTextMultilineString(const char* label, std::string& value, const ImVec2& size = ImVec2(0.0f, 72.0f)) {
+	std::array<char, 1024> buffer{};
+	const size_t copyLength = (std::min)(value.size(), buffer.size() - 1);
+	std::memcpy(buffer.data(), value.data(), copyLength);
+	if (!ImGui::InputTextMultiline(label, buffer.data(), buffer.size(), size)) {
+		return false;
+	}
+	value = buffer.data();
+	return true;
+}
+
+bool SelectionTextureCombo(const char* label, std::string& textureFilePath) {
+	const std::vector<std::string> textures = CollectResourceTexturePaths();
+	std::vector<std::string> labels;
+	labels.reserve(textures.size() + 1);
+	labels.push_back("None");
+	labels.insert(labels.end(), textures.begin(), textures.end());
+	int selectedIndex = 0;
+	for (int index = 0; index < static_cast<int>(textures.size()); ++index) {
+		if (textures[index] == textureFilePath) {
+			selectedIndex = index + 1;
+			break;
+		}
+	}
+	const std::vector<const char*> labelPointers = MakeLabelPointers(labels);
+	if (!ImGui::Combo(label, &selectedIndex, labelPointers.data(), static_cast<int>(labelPointers.size()))) {
+		return false;
+	}
+	textureFilePath = selectedIndex == 0 ? "" : textures[selectedIndex - 1];
+	return true;
+}
 
 void DrawProjectAssetDragSource(const std::string& label, const char* payloadType, const std::string& path) {
 	ImGui::Selectable(label.c_str(), false);
@@ -70,7 +107,7 @@ bool IsSpriteTexturePath(const std::string& path) {
 
 GameObject* BaseScene::CreateEditorObject(EditorCreateType type, const std::string& modelFilePath) {
 	auto object = std::make_unique<GameObject>();
-	object->SetEditorType(EditorCreateTypeName(type));
+	object->SetEditorType(BaseSceneEditorGeometry::EditorCreateTypeName(type));
 
 	switch (type) {
 	case EditorCreateType::Empty:
@@ -165,7 +202,7 @@ GameObject* BaseScene::CreateEditorObject(EditorCreateType type, const std::stri
 		const std::string groupName = object->GetName();
 		std::string textureFilePath = "Resources/circle.png";
 		ParticleMeshType meshType = kMeshTypeQuad;
-		GetParticlePresetResourceInfo(modelFilePath, textureFilePath, meshType);
+		ParticlePresetRepository::GetResourceInfo(modelFilePath, textureFilePath, meshType);
 		if (!ParticleManager::GetInstance()->GetGroup(groupName)) {
 			ParticleManager::GetInstance()->CreateParticleGroup(groupName, textureFilePath, meshType);
 		}
@@ -173,10 +210,10 @@ GameObject* BaseScene::CreateEditorObject(EditorCreateType type, const std::stri
 		emitter->SetTexture(textureFilePath);
 		emitter->SetMeshType(meshType);
 		if (!modelFilePath.empty()) {
-			ApplyParticlePreset(modelFilePath, emitter);
+			ParticlePresetRepository::Apply(modelFilePath, emitter);
 		} else {
 			emitter->SetFrequency(0.0f);
-			ParticleEmitParam param = emitter->GetPalam();
+			ParticleEmitParam param = emitter->GetParam();
 			param.count = 10;
 			param.lifeTime = 1.0f;
 			param.scale = {1.0f, 1.0f, 1.0f};
@@ -223,7 +260,7 @@ GameObject* BaseScene::CreateEditorObject(EditorCreateType type, const std::stri
 		CameraComponent* camera = object->AddComponent<CameraComponent>();
 		camera->SetLocalOffset({0.0f, 15.0f, 0.0f});
 		camera->SetOverrideRotationEnabled(true);
-		camera->SetOverrideRotation({kPi * 0.5f, 0.0f, 0.0f});
+		camera->SetOverrideRotation({MathConstants::kPi * 0.5f, 0.0f, 0.0f});
 		camera->SetFovY(0.75f);
 		camera->SetFarClip(1000.0f);
 		break;
@@ -235,16 +272,18 @@ GameObject* BaseScene::CreateEditorObject(EditorCreateType type, const std::stri
 	}
 	case EditorCreateType::Enemy: {
 		const std::string enemyTypeName = modelFilePath.empty() ? "Default" : modelFilePath;
+		const EnemyStats enemyStats = LoadEnemyStats(enemyTypeName);
 		object->SetName(MakeUniqueObjectName(enemyTypeName));
 		object->SetEditorType("Enemy");
 		EnemyComponent* enemy = object->AddComponent<EnemyComponent>();
 		enemy->SetEnemyTypeName(enemyTypeName);
-		enemy->ApplyStats(LoadEnemyStats(enemyTypeName));
+		enemy->ApplyStats(enemyStats);
 
 		ModelManager::GetInstance()->LoadModel("sphere.obj");
 		Object3dComponent* object3d = object->AddComponent<Object3dComponent>();
 		object3d->SetModel("sphere.obj");
-		object->GetTransform().scale = {0.75f, 0.75f, 0.75f};
+		const float enemyScale = 0.75f * enemyStats.sizeScale;
+		object->GetTransform().scale = {enemyScale, enemyScale, enemyScale};
 
 		OBBColliderComponent* collider = object->AddComponent<OBBColliderComponent>();
 		collider->SetHalfSize({0.4f, 0.4f, 0.4f});
@@ -363,7 +402,7 @@ void BaseScene::DrawEditorHierarchy() {
 		}
 	}
 	if (createType_ == EditorCreateType::ParticleEmitter) {
-		const std::vector<std::string> particlePresets = LoadParticlePresetNames();
+		const std::vector<std::string> particlePresets = ParticlePresetRepository::LoadNames();
 		if (particlePresets.empty()) {
 			ImGui::Text("No particle presets");
 		} else {
@@ -734,6 +773,16 @@ void BaseScene::DrawEditorInspector() {
 	if (componentLabels.size() == 1) {
 		ImGui::Text("No optional components");
 	}
+	DrawSelectedComponentInspector(selectedObject, selectedComponentLabel);
+	DrawEnemySpawnPointInspector(selectedObject);
+	DrawOBBColliderInspector(selectedObject);
+
+	ImGui::End();
+#endif
+}
+
+void BaseScene::DrawSelectedComponentInspector(GameObject* selectedObject, const std::string& selectedComponentLabel) {
+#ifdef USE_IMGUI
 	if (Object3dComponent* object3dComponent = selectedObject->GetComponent<Object3dComponent>()) {
 		if (selectedComponentLabel == "Object3d" || object3dComponent->HasModel() || object3dComponent->HasSkeleton()) {
 			ImGui::Separator();
@@ -921,6 +970,15 @@ void BaseScene::DrawEditorInspector() {
 	if (selectedObject->GetComponent<ParticleEmitterComponent>()) {
 		DrawParticleEmitterInspector(selectedObject);
 	}
+
+#else
+	(void)selectedObject;
+	(void)selectedComponentLabel;
+#endif
+}
+
+void BaseScene::DrawEnemySpawnPointInspector(GameObject* selectedObject) {
+#ifdef USE_IMGUI
 	if (EnemySpawnPointComponent* enemySpawnPoint = selectedObject->GetComponent<EnemySpawnPointComponent>()) {
 		ImGui::Separator();
 		ImGui::Text("EnemySpawnPointComponent");
@@ -1088,9 +1146,8 @@ void BaseScene::DrawEditorInspector() {
 		}
 		ImGui::Text("Spawn Points: %d", static_cast<int>(enemySpawnPoint->GetSpawnPoints().size()));
 	}
-	DrawOBBColliderInspector(selectedObject);
-
-	ImGui::End();
+#else
+	(void)selectedObject;
 #endif
 }
 
@@ -1168,7 +1225,10 @@ void BaseScene::DrawEnemyInspector() {
 		if (ImGui::Combo("Enemy Type", &currentEnemyTypeIndex, enemyTypeLabels.data(), static_cast<int>(enemyTypeLabels.size()))) {
 			const std::string& selectedTypeName = enemyTypes[currentEnemyTypeIndex];
 			enemy->SetEnemyTypeName(selectedTypeName);
-			enemy->ApplyStats(LoadEnemyStats(selectedTypeName));
+			const EnemyStats selectedStats = LoadEnemyStats(selectedTypeName);
+			enemy->ApplyStats(selectedStats);
+			const float enemyScale = 0.75f * selectedStats.sizeScale;
+			selectedObject->GetTransform().scale = {enemyScale, enemyScale, enemyScale};
 			updateTypeNameBuffer(selectedTypeName);
 		}
 	}
@@ -1178,8 +1238,32 @@ void BaseScene::DrawEnemyInspector() {
 	statsChanged |= ImGui::DragFloat("Health", &stats.health, 0.1f, 0.0f, 10000.0f);
 	statsChanged |= ImGui::DragFloat("Attack", &stats.attack, 0.1f, 0.0f, 10000.0f);
 	statsChanged |= ImGui::DragFloat("Speed", &stats.speed, 0.001f, 0.0f, 100.0f);
-	statsChanged |= ImGui::Checkbox("Shoots", &stats.shoots);
-	statsChanged |= ImGui::DragFloat("Shoot Interval", &stats.shootingInterval, 0.01f, 0.0f, 1000.0f);
+	if (ImGui::DragFloat("Size Scale", &stats.sizeScale, 0.05f, 0.1f, 10.0f)) {
+		const float enemyScale = 0.75f * stats.sizeScale;
+		selectedObject->GetTransform().scale = {enemyScale, enemyScale, enemyScale};
+		statsChanged = true;
+	}
+	const char* behaviorLabels[] = {"Chase", "Shooter", "Charger"};
+	int behaviorIndex = static_cast<int>(stats.behavior);
+	if (ImGui::Combo("Behavior", &behaviorIndex, behaviorLabels, 3)) {
+		stats.behavior = static_cast<EnemyBehaviorType>(behaviorIndex);
+		stats.shoots = stats.behavior == EnemyBehaviorType::Shooter;
+		statsChanged = true;
+	}
+	if (stats.behavior == EnemyBehaviorType::Shooter) {
+		statsChanged |= ImGui::DragFloat("Shoot Interval", &stats.shootingInterval, 0.01f, 0.05f, 1000.0f);
+		statsChanged |= ImGui::DragFloat("Preferred Distance", &stats.preferredDistance, 0.1f, 0.0f, 1000.0f);
+		statsChanged |= ImGui::DragFloat("Distance Tolerance", &stats.distanceTolerance, 0.1f, 0.0f, 1000.0f);
+		statsChanged |= ImGui::DragFloat("Projectile Speed", &stats.projectileSpeed, 0.005f, 0.0f, 100.0f);
+		statsChanged |= ImGui::DragFloat("Projectile Size", &stats.projectileSize, 0.01f, 0.01f, 100.0f);
+		statsChanged |= ImGui::DragFloat("Projectile Life", &stats.projectileLifeTime, 0.1f, 0.0f, 1000.0f);
+	} else if (stats.behavior == EnemyBehaviorType::Charger) {
+		statsChanged |= ImGui::DragFloat("Charge Trigger Distance", &stats.chargeTriggerDistance, 0.1f, 0.0f, 1000.0f);
+		statsChanged |= ImGui::DragFloat("Charge Warning Time", &stats.chargeDuration, 0.05f, 0.0f, 100.0f);
+		statsChanged |= ImGui::DragFloat("Dash Speed", &stats.dashSpeed, 0.005f, 0.0f, 100.0f);
+		statsChanged |= ImGui::DragFloat("Dash Duration", &stats.dashDuration, 0.05f, 0.0f, 100.0f);
+		statsChanged |= ImGui::DragFloat("Dash Recovery", &stats.dashRecovery, 0.05f, 0.0f, 100.0f);
+	}
 	statsChanged |= ImGui::DragFloat("Spawns Per Minute", &stats.spawnsPerMinute, 0.1f, 0.0f, 10000.0f);
 	statsChanged |= ImGui::DragInt("Drop Experience", &stats.experience, 1.0f, 0, 100000);
 
@@ -1300,6 +1384,14 @@ void BaseScene::DrawPlayerInspector() {
 		SaveEditorObjects();
 	}
 
+	DrawPlayerStatsInspector(selectedObject, player);
+
+	ImGui::End();
+#endif
+}
+
+void BaseScene::DrawPlayerStatsInspector(GameObject* selectedObject, Player* player) {
+#ifdef USE_IMGUI
 	PlayerStats stats = player->GetBaseStats();
 	bool statsChanged = false;
 	bool statusSlotsChanged = false;
@@ -1458,6 +1550,15 @@ void BaseScene::DrawPlayerInspector() {
 		ImGui::Text("Experience Correction %%: %.1f", appliedStatusStats.experienceCorrection);
 	}
 
+	DrawPlayerPersistenceInspector(selectedObject, player, stats, statsChanged, statusSlotsChanged);
+#else
+	(void)selectedObject;
+	(void)player;
+#endif
+}
+
+void BaseScene::DrawPlayerPersistenceInspector(GameObject* selectedObject, Player* player, PlayerStats& stats, bool& statsChanged, bool statusSlotsChanged) {
+#ifdef USE_IMGUI
 	if (ImGui::CollapsingHeader("Status Item Settings")) {
 		static int selectedStatusItemIndex = 0;
 		static std::array<char, 128> statusItemNameBuffer{};
@@ -1495,12 +1596,16 @@ void BaseScene::DrawPlayerInspector() {
 		for (int levelIndex = 0; levelIndex < static_cast<int>(editingStatusItemStats.levelAmounts.size()); ++levelIndex) {
 			ImGui::PushID(2000 + levelIndex);
 			ImGui::DragFloat(("Lv" + std::to_string(levelIndex + 1) + " Amount").c_str(), &editingStatusItemStats.levelAmounts[levelIndex], 1.0f, 0.0f, 100000.0f);
+			InputTextMultilineString(("Lv" + std::to_string(levelIndex + 1) + " Selection Text").c_str(), editingStatusItemStats.levelDescriptions[levelIndex]);
+			SelectionTextureCombo(("Lv" + std::to_string(levelIndex + 1) + " Selection Texture").c_str(), editingStatusItemStats.levelTextureFilePaths[levelIndex]);
 			ImGui::PopID();
 		}
 		if (ImGui::Button("Save Status Item")) {
 			const std::string saveItemName = statusItemNameBuffer.data();
 			editingStatusItemStats.name = saveItemName.empty() ? selectedItemName : saveItemName;
 			SavePlayerStatusItemStats(editingStatusItemStats.name, editingStatusItemStats);
+			playerStatusSlotTextureKeys_.fill({});
+			playerStatusSlotTexturePaths_.fill({});
 			player->ApplyStats(stats, ApplyPlayerStatusItems(stats));
 			std::fill(statusItemNameBuffer.begin(), statusItemNameBuffer.end(), '\0');
 			isEditingStatusItemLoaded = false;
@@ -1546,8 +1651,6 @@ void BaseScene::DrawPlayerInspector() {
 		stats.initialAttackLevel = stats.attackSlots[0].attackLevel;
 		// ステータススロットはJSONへ即時保存せず、現在シーン上のプレイヤーにだけ反映する。
 		player->ApplyStats(stats, ApplyPlayerStatusItems(stats));
-		// ステータススロットはJSONへ即時保存せず、現在シーン上のプレイヤーにだけ反映する。
-		player->ApplyStats(stats, ApplyPlayerStatusItems(stats));
 		if (PlayerAttackComponent* attack = selectedObject->GetComponent<PlayerAttackComponent>()) {
 			ApplyPlayerAttackSlots(attack, stats);
 		}
@@ -1564,7 +1667,12 @@ void BaseScene::DrawPlayerInspector() {
 		SavePlayerStats(player->GetPlayerTypeName(), saveStats);
 	}
 
-	ImGui::End();
+#else
+	(void)selectedObject;
+	(void)player;
+	(void)stats;
+	(void)statsChanged;
+	(void)statusSlotsChanged;
 #endif
 }
 
@@ -1695,6 +1803,13 @@ void BaseScene::DrawPlayerAttackInspector() {
 		}
 	}
 	ImGui::Separator();
+	changed |= InputTextMultilineString("Selection Text", selectedLevel->choiceDescription);
+	if (selectedLevel->level == "super") {
+		changed |= SelectionTextureCombo("Super Selection Texture", selectedLevel->choiceTextureFilePath);
+	} else {
+		changed |= SelectionTextureCombo("Selection Texture (Lv1-5)", attackStats->choiceTextureFilePath);
+	}
+	ImGui::TextDisabled("Shown when this level is offered. Empty text uses the default description.");
 	changed |= ImGui::DragFloat("Attack", &selectedLevel->attack, 1.0f, 0.0f, 100000.0f);
 	changed |= ImGui::DragFloat("Speed", &selectedLevel->speed, 0.01f, 0.0f, 100.0f);
 	changed |= ImGui::DragFloat("Size %", &selectedLevel->size, 1.0f, 0.0f, 100000.0f);
@@ -1705,10 +1820,20 @@ void BaseScene::DrawPlayerAttackInspector() {
 	while (static_cast<int>(selectedLevel->angles.size()) > selectedLevel->shotCount) {
 		selectedLevel->angles.pop_back();
 	}
+	while (static_cast<int>(selectedLevel->spawnOffsets.size()) < selectedLevel->shotCount) {
+		selectedLevel->spawnOffsets.push_back(
+		    selectedLevel->spawnOffsets.empty() ? Vector3{0.0f, 0.5f, 1.2f} : selectedLevel->spawnOffsets.back());
+	}
+	while (static_cast<int>(selectedLevel->spawnOffsets.size()) > selectedLevel->shotCount) {
+		selectedLevel->spawnOffsets.pop_back();
+	}
 	for (int index = 0; index < selectedLevel->shotCount; ++index) {
 		std::string label = "Shot Angle " + std::to_string(index + 1);
 		changed |= ImGui::DragFloat(label.c_str(), &selectedLevel->angles[index], 1.0f, -180.0f, 180.0f);
+		label = "Shot " + std::to_string(index + 1) + " Spawn Offset";
+		changed |= ImGui::DragFloat3(label.c_str(), &selectedLevel->spawnOffsets[index].x, 0.05f, -100.0f, 100.0f);
 	}
+	ImGui::TextDisabled("Local position: X = right, Y = up, Z = forward");
 
 	const std::vector<std::string> loadedModels = CollectAllLoadedModelNames();
 	if (!loadedModels.empty()) {
@@ -1731,6 +1856,7 @@ void BaseScene::DrawPlayerAttackInspector() {
 	changed |= ImGui::SliderFloat("Homing Accuracy", &selectedLevel->homingAccuracy, 0.0f, 1.0f);
 	changed |= ImGui::DragFloat("Attack Interval", &selectedLevel->attackInterval, 0.01f, 0.01f, 100.0f);
 	changed |= ImGui::DragFloat("Life Time", &selectedLevel->lifeTime, 0.01f, 0.01f, 100.0f);
+	changed |= ImGui::DragFloat("Travel Distance", &selectedLevel->travelDistance, 0.1f, 0.1f, 1000.0f);
 	changed |= ImGui::DragInt("Pierce Count", &selectedLevel->pierceCount, 1.0f, 0, 1000);
 	changed |= ImGui::Checkbox("Infinite Pierce", &selectedLevel->infinitePierce);
 
@@ -1749,6 +1875,8 @@ void BaseScene::DrawPlayerAttackInspector() {
 		const std::string finalName = saveName.empty() ? currentAttackName : saveName;
 		attackStats->name = finalName;
 		SavePlayerAttackStats(finalName, *attackStats);
+		playerAttackSlotTextureKeys_.fill({});
+		playerAttackSlotTexturePaths_.fill({});
 		cachedPlayerAttackNames_[selectedPlayerAttackTypeIndex_] = finalName;
 		std::fill(playerAttackNameBuffer_.begin(), playerAttackNameBuffer_.end(), '\0');
 	}
@@ -1771,7 +1899,7 @@ void BaseScene::DrawParticleEmitterInspector(GameObject* selectedObject) {
 	ImGui::Separator();
 	ImGui::Text("ParticleEmitterComponent");
 
-	const std::vector<std::string> particlePresets = LoadParticlePresetNames();
+	const std::vector<std::string> particlePresets = ParticlePresetRepository::LoadNames();
 	if (!particlePresets.empty()) {
 		if (selectedParticlePresetIndex_ >= static_cast<int>(particlePresets.size())) {
 			selectedParticlePresetIndex_ = 0;
@@ -1785,7 +1913,7 @@ void BaseScene::DrawParticleEmitterInspector(GameObject* selectedObject) {
 
 		ImGui::Combo("Preset", &selectedParticlePresetIndex_, presetLabels.data(), static_cast<int>(presetLabels.size()));
 		if (ImGui::Button("Apply Preset")) {
-			ApplyParticlePreset(particlePresets[selectedParticlePresetIndex_], emitter);
+			ParticlePresetRepository::Apply(particlePresets[selectedParticlePresetIndex_], emitter);
 		}
 	} else {
 		ImGui::Text("No particle presets");
@@ -1799,7 +1927,7 @@ void BaseScene::DrawParticleEmitterInspector(GameObject* selectedObject) {
 	}
 	ImGui::InputText("Preset Name", particlePresetNameBuffer_.data(), particlePresetNameBuffer_.size());
 	if (ImGui::Button("Save Preset")) {
-		SaveParticlePreset(particlePresetNameBuffer_.data(), emitter);
+		ParticlePresetRepository::Save(particlePresetNameBuffer_.data(), emitter);
 	}
 
 	const std::vector<std::string> textures = CollectResourceTexturePaths();
@@ -1827,7 +1955,7 @@ void BaseScene::DrawParticleEmitterInspector(GameObject* selectedObject) {
 		emitter->SetFrequency(frequency);
 	}
 
-	ParticleEmitParam param = emitter->GetPalam();
+	ParticleEmitParam param = emitter->GetParam();
 	int count = static_cast<int>(param.count);
 	if (ImGui::DragInt("Emit Count", &count, 1.0f, 0, 1000)) {
 		param.count = static_cast<uint32_t>(count);
@@ -2049,7 +2177,7 @@ void BaseScene::DrawCameraInspector(GameObject* selectedObject) {
 		cameraComponent->SetLocalOffset({0.0f, 15.0f, 0.0f});
 		cameraComponent->SetFollowOffset({0.0f, 15.0f, 0.0f});
 		cameraComponent->SetOverrideRotationEnabled(true);
-		cameraComponent->SetOverrideRotation({kPi * 0.5f, 0.0f, 0.0f});
+		cameraComponent->SetOverrideRotation({MathConstants::kPi * 0.5f, 0.0f, 0.0f});
 		cameraComponent->SetFovY(0.75f);
 		cameraComponent->SetFarClip(1000.0f);
 	}
@@ -2101,12 +2229,20 @@ void BaseScene::DrawEditorGizmo() {
 	EulerTransform& transform = selectedObject->GetTransform();
 
 	ImGuiViewport* viewport = ImGui::GetMainViewport();
-	const ImVec2 viewportPos = viewport ? viewport->Pos : ImVec2(0.0f, 0.0f);
-	const ImVec2 viewportSize = viewport ? viewport->Size : ImGui::GetIO().DisplaySize;
+	ImVec2 viewportPos = ImGuiManager::GetInstance()->GetGameViewContentPosition();
+	ImVec2 viewportSize = ImGuiManager::GetInstance()->GetGameViewContentSize();
+	if (viewportSize.x <= 1.0f || viewportSize.y <= 1.0f) {
+		viewportPos = viewport ? viewport->Pos : ImVec2(0.0f, 0.0f);
+		viewportSize = viewport ? viewport->Size : ImGui::GetIO().DisplaySize;
+	}
 
 	Matrix4x4 objectMatrix{};
 	float translation[3] = {transform.translate.x, transform.translate.y, transform.translate.z};
-	float rotation[3] = {ToDegrees(transform.rotate.x), ToDegrees(transform.rotate.y), ToDegrees(transform.rotate.z)};
+	float rotation[3] = {
+	    BaseSceneEditorGeometry::ToDegrees(transform.rotate.x),
+	    BaseSceneEditorGeometry::ToDegrees(transform.rotate.y),
+	    BaseSceneEditorGeometry::ToDegrees(transform.rotate.z)
+	};
 	float scale[3] = {transform.scale.x, transform.scale.y, transform.scale.z};
 	ImGuizmo::RecomposeMatrixFromComponents(translation, rotation, scale, &objectMatrix.m[0][0]);
 
@@ -2128,7 +2264,11 @@ void BaseScene::DrawEditorGizmo() {
 	if (ImGuizmo::Manipulate(&viewMatrix.m[0][0], &projectionMatrix.m[0][0], gizmoOperations[operationIndex], gizmoMode, &objectMatrix.m[0][0])) {
 		ImGuizmo::DecomposeMatrixToComponents(&objectMatrix.m[0][0], translation, rotation, scale);
 		transform.translate = {translation[0], translation[1], translation[2]};
-		transform.rotate = {ToRadians(rotation[0]), ToRadians(rotation[1]), ToRadians(rotation[2])};
+		transform.rotate = {
+		    BaseSceneEditorGeometry::ToRadians(rotation[0]),
+		    BaseSceneEditorGeometry::ToRadians(rotation[1]),
+		    BaseSceneEditorGeometry::ToRadians(rotation[2])
+		};
 		transform.scale = {scale[0], scale[1], scale[2]};
 	}
 #endif
